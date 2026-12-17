@@ -356,6 +356,163 @@ void secondaryStorageConcepts() {
     cout << "\nSemua konsep ditampilkan secara simulasi.\n";
 }
 
+// ===================== MEMORY MANAGEMENT (simulasi) =====================
+struct MemBlock { int start, size, pid; }; // pid 0 = hole (kosong)
+
+vector<MemBlock> memBlocks;               // urut berdasarkan alamat
+vector<pair<int, int>> memSwapped;        // {pid, ukuran} di backing store
+int memNextPid = 1;
+
+int memFind(int pid) {
+    for (int i = 0; i < (int)memBlocks.size(); ++i)
+        if (memBlocks[i].pid == pid) return i;
+    return -1;
+}
+
+void memShow() {
+    cout << "\nPETA MEMORI (KB)\n";
+    for (const MemBlock& b : memBlocks)
+        cout << "  " << b.start << " - " << b.start + b.size - 1 << " | "
+             << (b.pid ? "P" + to_string(b.pid) : string("KOSONG"))
+             << " | " << b.size << " KB\n";
+    cout << "Backing store:";
+    if (memSwapped.empty()) cout << " (kosong)";
+    for (const auto& p : memSwapped) cout << " P" << p.first << "(" << p.second << " KB)";
+    cout << "\n";
+}
+
+// Contiguous allocation: proses harus menempati satu hole yang utuh.
+bool memPlace(int pid, int size) {
+    int method = diskReadInt("1. First Fit  2. Best Fit  3. Worst Fit: ", 1, 3);
+    int chosen = -1;
+    for (int i = 0; i < (int)memBlocks.size(); ++i) {
+        const MemBlock& b = memBlocks[i];
+        if (b.pid != 0 || b.size < size) continue;
+        if (chosen < 0 ||
+            (method == 2 && b.size < memBlocks[chosen].size) ||
+            (method == 3 && b.size > memBlocks[chosen].size))
+            chosen = i;
+    }
+    if (chosen < 0) {
+        int freeTotal = 0;
+        for (const MemBlock& b : memBlocks)
+            if (b.pid == 0) freeTotal += b.size;
+        cout << "Alokasi gagal. Total kosong " << freeTotal << " KB.\n";
+        if (freeTotal >= size)
+            cout << "Terjadi fragmentasi eksternal, coba Memory Compaction.\n";
+        return false;
+    }
+    MemBlock hole = memBlocks[chosen];
+    memBlocks[chosen] = {hole.start, size, pid};
+    if (hole.size > size)
+        memBlocks.insert(memBlocks.begin() + chosen + 1,
+                         {hole.start + size, hole.size - size, 0});
+    cout << "P" << pid << " ditempatkan. Base = " << hole.start
+         << " KB, Limit = " << size << " KB\n";
+    return true;
+}
+
+// Bebaskan partisi lalu gabungkan hole yang bersebelahan.
+void memFree(int index) {
+    memBlocks[index].pid = 0;
+    for (int i = 0; i + 1 < (int)memBlocks.size();) {
+        if (memBlocks[i].pid == 0 && memBlocks[i + 1].pid == 0) {
+            memBlocks[i].size += memBlocks[i + 1].size;
+            memBlocks.erase(memBlocks.begin() + i + 1);
+        } else ++i;
+    }
+}
+
+int memAskProcess() {
+    int pid = diskReadInt("Nomor proses (angka saja): ", 1, 1000000);
+    int index = memFind(pid);
+    if (index < 0) cout << "Proses tidak ada di memori utama.\n";
+    return index;
+}
+
+void memTranslate() {
+    int index = memAskProcess();
+    if (index < 0) return;
+    MemBlock b = memBlocks[index];
+    int logical = diskReadInt("Alamat logis (KB): ", 0, 1000000);
+    cout << "Base = " << b.start << ", Limit = " << b.size << "\n";
+    if (logical < b.size)
+        cout << "Valid: alamat fisik = " << b.start << " + " << logical
+             << " = " << b.start + logical << " KB\n";
+    else
+        cout << "TRAP: alamat logis >= limit (addressing error).\n";
+}
+
+void memSwapOut() {
+    int index = memAskProcess();
+    if (index < 0) return;
+    memSwapped.push_back({memBlocks[index].pid, memBlocks[index].size});
+    cout << "P" << memBlocks[index].pid << " di-swap out ke backing store.\n";
+    memFree(index);
+}
+
+void memSwapIn() {
+    int pid = diskReadInt("Nomor proses yang di-swap in: ", 1, 1000000);
+    for (int i = 0; i < (int)memSwapped.size(); ++i) {
+        if (memSwapped[i].first != pid) continue;
+        if (memPlace(pid, memSwapped[i].second))
+            memSwapped.erase(memSwapped.begin() + i);
+        return;
+    }
+    cout << "Proses tidak ada di backing store.\n";
+}
+
+// Geser semua proses ke alamat rendah agar hole menyatu di akhir.
+void memCompact() {
+    int total = 0, next = 0, moved = 0;
+    vector<MemBlock> result;
+    for (MemBlock b : memBlocks) {
+        total += b.size;
+        if (b.pid == 0) continue;
+        if (b.start != next) {
+            cout << "P" << b.pid << ": base " << b.start << " -> " << next << "\n";
+            moved += b.size;
+            b.start = next;
+        }
+        next += b.size;
+        result.push_back(b);
+    }
+    if (next < total) result.push_back({next, total - next, 0});
+    memBlocks = result;
+    cout << "Compaction selesai. Data dipindahkan: " << moved << " KB\n";
+}
+
+void memoryManagement() {
+    if (memBlocks.empty()) {
+        int total = diskReadInt("Ukuran memori utama (KB, contoh 1000): ", 1, 1000000);
+        memBlocks.push_back({0, total, 0});
+    }
+    int choice;
+    do {
+        cout << "\n=== MEMORY MANAGEMENT ===\n"
+             << "1. Alokasi Proses (Contiguous)\n"
+             << "2. Hapus Proses\n"
+             << "3. Address Translation (Base dan Limit)\n"
+             << "4. Swap Out\n"
+             << "5. Swap In\n"
+             << "6. Memory Compaction\n"
+             << "7. Tampilkan Memori\n"
+             << "0. Kembali\n";
+        choice = diskReadInt("Pilih menu: ", 0, 7);
+        if (choice == 1) {
+            int size = diskReadInt("Ukuran proses (KB): ", 1, 1000000);
+            if (memPlace(memNextPid, size)) ++memNextPid;
+        } else if (choice == 2) {
+            int index = memAskProcess();
+            if (index >= 0) memFree(index);
+        } else if (choice == 3) memTranslate();
+        else if (choice == 4) memSwapOut();
+        else if (choice == 5) memSwapIn();
+        else if (choice == 6) memCompact();
+        if (choice != 0) memShow();
+    } while (choice != 0);
+}
+
 static void massStorageMenuImpl() {
     int choice;
 
@@ -367,10 +524,11 @@ static void massStorageMenuImpl() {
         cout << "2. Disk Scheduling Algorithms\n";
         cout << "3. RAID Simulation\n";
         cout << "4. Secondary Storage Management\n";
+        cout << "5. Memory Management\n";
         cout << "0. Kembali ke Menu Utama\n";
         cout << "====================================\n";
 
-        choice = diskReadInt("Pilih menu: ", 0, 4);
+        choice = diskReadInt("Pilih menu: ", 0, 5);
 
         switch (choice) {
             case 1:
@@ -384,6 +542,9 @@ static void massStorageMenuImpl() {
                 break;
             case 4:
                 secondaryStorageConcepts();
+                break;
+            case 5:
+                memoryManagement();
                 break;
             case 0:
                 cout << "Kembali ke menu utama...\n";
