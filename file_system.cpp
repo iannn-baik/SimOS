@@ -1,4 +1,3 @@
-
 #include <iostream>
 #include <vector>
 #include <map>
@@ -605,7 +604,8 @@ static void fileSystemMenuImpl() {
 void fileSystemMenu() {
     try {
         // Kompatibel dengan pemanggil yang membaca pilihan lewat operator >>.
-        cin >> ws;
+        // Buang sisa baris (newline) dari input menu utama; tidak menunggu input baru.
+        cin.ignore(numeric_limits<streamsize>::max(), '\n');
         if (cin.eof()) return;
         fileSystemMenuImpl();
     } catch (const runtime_error& e) { cout << e.what() << "\n"; }
